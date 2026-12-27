@@ -51,6 +51,9 @@ export function installCaptureRig(ctx) {
     window.__capturePaused = true;
 
     const dt = dtMs / 1000;
+    ctx.mixer.update(dt);
+    ctx.crate.update(dt);
+    stage.renderer.shadowMap.needsUpdate = true;
     const pose = choreo.update(dtMs);
     tonearm.setPose(pose.armRadius, pose.armLift);
     const on = onPlatterRef();

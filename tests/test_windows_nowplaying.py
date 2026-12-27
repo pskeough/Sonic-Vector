@@ -34,6 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from src.metadata.genre_index import GenreIndex                      # noqa: E402
 from src.nowplaying import SmtcNowPlaying, local_key                # noqa: E402
 import web_gui_app as gui                                           # noqa: E402
 
@@ -162,20 +163,16 @@ def test_monitor_accepts_a_non_spotify_source(failures):
 
 def test_genre_enrichment_is_optional(failures):
     """Enrichment must never be on the path that produces a curve."""
-    saved = gui.spotify_client
+    saved = gui.genre_index
     try:
-        gui.spotify_client = None
-        check(failures, "genre lookup degrades to empty without Spotify",
-              gui.fetch_artist_genres("c9d0d9439c688fb8", "Woodland Creatures",
-                                      "your best friend jippy") == [])
+        gui.genre_index = None
+        check(failures, "genre lookup degrades to empty before startup",
+              gui.fetch_genres("Woodland Creatures") == [])
+        gui.genre_index = GenreIndex("data/does_not_exist.db")
+        check(failures, "genre lookup degrades to empty without an index",
+              gui.fetch_genres("Woodland Creatures", "your best friend jippy") == [])
     finally:
-        gui.spotify_client = saved
-
-    # A 16-hex SMTC key must never be sent to Spotify's /tracks/{id}.
-    check(failures, "an SMTC key is not mistaken for a Spotify ID",
-          not gui._looks_like_spotify_id("c9d0d9439c688fb8"))
-    check(failures, "a real Spotify ID is still recognised",
-          gui._looks_like_spotify_id("3n3Ppam7vgaVa1iaRUc9Lp"))
+        gui.genre_index = saved
 
 
 def main() -> int:

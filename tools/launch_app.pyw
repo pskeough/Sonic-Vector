@@ -32,6 +32,19 @@ os.chdir(ROOT)
 LOG_PATH = ROOT / "data" / "sonicvector.log"
 
 
+def use_project_venv() -> None:
+    """Relaunch under .venv when started by the system pythonw.
+
+    The desktop shortcut targets the system interpreter, whose shared packages
+    have gone missing and stopped the app from starting.
+    """
+    venv_py = ROOT / ".venv" / "Scripts" / "pythonw.exe"
+    if sys.prefix == sys.base_prefix and venv_py.exists():
+        import subprocess
+        subprocess.Popen([str(venv_py), str(Path(__file__).resolve())], cwd=ROOT)
+        sys.exit(0)
+
+
 def setup_logging() -> None:
     LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(LOG_PATH, maxBytes=512_000, backupCount=2,
@@ -53,6 +66,7 @@ def alert(title: str, message: str) -> None:
 
 
 def main() -> int:
+    use_project_venv()
     setup_logging()
     logger = logging.getLogger("launcher")
 

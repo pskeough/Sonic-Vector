@@ -99,6 +99,16 @@ function cubicBezier(x1, y1, x2, y2, x) {
 
 export const lerp = (a, b, t) => a + (b - a) * t;
 
+/* Critically damped spring, solved exactly, so it is stable at any frame time
+   and can be re-aimed mid-move without a jolt: it carries its speed over.
+   `s` holds { x, v }; `w` is stiffness (about 5 / w seconds to settle). */
+export function spring(s, goal, w, dt) {
+  const d = s.x - goal, k = (s.v + w * d) * dt, e = Math.exp(-w * dt);
+  s.v = (s.v - w * k) * e;
+  s.x = goal + (d + k) * e;
+  return s.x;
+}
+
 /* ── Keyframe track ───────────────────────────────────────────────────────
    A channel is a list of { t, v, ease } sorted by time. Evaluating before the
    first key holds the first value; after the last, holds the last. The ease

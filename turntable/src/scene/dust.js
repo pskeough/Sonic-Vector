@@ -79,7 +79,7 @@ export class Dust {
       size: 3,
       sizeAttenuation: true,
       transparent: true,
-      opacity: 0.30,
+      opacity: 0.15,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });

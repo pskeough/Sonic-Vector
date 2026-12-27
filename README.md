@@ -50,7 +50,7 @@ now_playing:
 
 ## Optional: Spotify
 
-Since detection comes from Windows, Spotify is now **only** enrichment: its artist genres widen the tag set the matcher sees, alongside Last.fm's. The app is perfectly happy with neither.
+Genres and styles come from a local Discogs index (`data/genre_index.db`, CC0 data), looked up by artist and album with no network call. Rebuild it from a [monthly masters dump](https://data.discogs.com) with `python tools/build_genre_index.py <masters.xml.gz>`. Last.fm tags are added when its API key works, which now needs a Last.fm Pro account. Spotify is only used by the manual search box.
 
 Adding credentials also enables `now_playing.source: spotify`, which polls Spotify's Web API instead — useful if you want to follow playback happening on *another* device, which the Windows session cannot see.
 
@@ -165,7 +165,7 @@ The playback pipeline suite drives the real monitor thread against a scripted pl
 Two things changed on Spotify's side that this app has to live with:
 
 * **Redirect URIs** (enforced since 9 April 2025): HTTPS is required except for loopback, where HTTP is allowed but only as an explicit IP literal. `localhost` is rejected — use `http://127.0.0.1:8888/callback`. The setup panel refuses `localhost` with that explanation rather than letting you discover it as an `INVALID_CLIENT` error after logging in.
-* **Audio Features / Audio Analysis / Recommendations** were retired on 27 November 2024 for any app without a pre-existing quota extension. Nothing here depends on them: the EQ comes from Last.fm tags and Spotify artist genres, both of which still work. `SpotifyAPIClient.get_audio_features` is kept only as a documented stub.
+* **Audio Features / Audio Analysis / Recommendations** were retired on 27 November 2024 for any app without a pre-existing quota extension. Nothing here depends on them: the EQ comes from local Discogs genres and, when available, Last.fm tags. `SpotifyAPIClient.get_audio_features` is kept only as a documented stub.
 
 ---
 

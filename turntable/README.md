@@ -243,6 +243,18 @@ Harness: `1`/`2`/`3`/`4` switch camera, `n`/`p` change track, `h` hides the rig.
 The TIME SCALE slider runs the playback clock hot so the tonearm sweep can be
 evaluated without waiting out a five-minute song.
 
+## Revision 4: photographed materials
+
+- `scene/room.js` adds the table, the room behind the deck and a now-playing
+  sleeve on a stand. `scene/surface.js` holds the shared material helpers.
+- Wood and lighting are CC0 Poly Haven files in `assets/polyhaven/`.
+- The plinth's wood UVs were in millimetres with a repeat of 2.2, so the grain
+  tiled twice per millimetre and averaged to flat brown. `boxUV` fixes scale.
+- Metal, wood and plastic reflect a photographed studio. The RECORD still
+  reflects the synthetic one: see the rotating black wedge in Revision 3.
+- The arm rest used to cut through the platter; `restRadius` is now 188.
+- The view switches from the demo feed to live by itself once the app answers.
+
 ## Integration path
 
 Nothing here is wired into the app yet. When it is:

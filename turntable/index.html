@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SonicVectorEQ · Turntable View — Visual Prototype</title>
+<title>Sonic Vector</title>
 <link rel="stylesheet" href="src/harness.css">
 
 <!-- three.js is vendored, not CDN-loaded. SonicVectorEQ is explicitly an
@@ -61,12 +61,23 @@
      is the only control anyone reaches for repeatedly; everything else is
      prototype scaffolding and folds away into the drawer above it, which is
      closed by default so nothing sits over the deck. -->
+<div class="card" id="card" hidden>
+  <div class="card-text" aria-live="polite">
+    <div class="card-title" id="cardTitle"></div>
+    <div class="card-artist" id="cardArtist"></div>
+    <div class="card-meta" id="cardMeta"></div>
+  </div>
+  <button class="card-use" id="cardUse"></button>
+</div>
+
 <div class="bar" id="bar">
   <div class="bar-group">
-    <button class="tab" id="camHero" title="Hero — 1">HERO</button>
-    <button class="tab" id="camTop" title="Plan — 2">PLAN</button>
-    <button class="tab" id="camMacro" title="Macro — 3">MACRO</button>
-    <button class="tab" id="camFree" title="Free orbit — 4">FREE</button>
+    <button class="tab" id="camHero" title="The turntable (1 or Esc)">LISTEN</button>
+    <button class="tab" id="camMix" title="The mixer (2 or Space)">MIX</button>
+    <button class="tab" id="camCrate" title="Songs you have played (3)">CRATE</button>
+    <button class="tab" id="camDesk" title="Everything from above (4)">DESK</button>
+    <button class="tab" id="camMacro" title="The needle (5)">CLOSE-UP</button>
+    <button class="tab" id="camFree" title="Drag to look around (6)">FREE</button>
   </div>
 
   <span class="bar-sep"></span>
@@ -79,6 +90,8 @@
   <span class="bar-sep"></span>
 
   <button class="tab tab-quiet" id="barMore" title="Prototype controls — H">TOOLS</button>
+  <button class="tab tab-quiet" id="btnConsole" title="Settings, search and Spotify">CONSOLE</button>
+  <button class="tab tab-quiet" id="btnQuit" title="Reset the EQ to flat and stop Sonic Vector">POWER OFF</button>
 </div>
 
 <!-- Prototype scaffolding. Closed by default; none of it ships. -->

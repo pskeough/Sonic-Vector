@@ -38,3 +38,10 @@ data/SAFEEqualiserUserData.csv
 
 # Personal EQ preference votes. Local to whoever is running it.
 data/preferences.db
+
+# Local genre lookup, rebuilt with tools/build_genre_index.py
+data/genre_index.db
+data/genre_index.tmp
+
+# Listening history. Personal, local only.
+data/history.db

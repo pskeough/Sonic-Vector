@@ -118,8 +118,65 @@ async function proxyArt(res, raw) {
   }
 }
 
+/* ── Mixer controls ─────────────────────────────────────────────────────
+   These change what the user hears, so the gate is narrow: a fixed list of
+   paths, from this machine, and only from this page. Without the Origin and
+   Host checks any website open in the same browser could post here. */
+const CONTROLS = new Set(["/api/update_eq", "/api/bypass", "/api/style", "/api/mode",
+  "/api/eq/redo", "/api/feedback", "/api/quit"]);
+const LOCAL_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
+const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function proxyControl(req, res, pathname) {
+  const { host, origin } = req.headers;
+  if (!LOOPBACK.has(req.socket.remoteAddress) || !LOCAL_HOSTS.has(host) || origin !== `http://${host}`) {
+    return json(res, 403, { success: false, message: "The mixer only works on this computer." });
+  }
+  let body = "";
+  req.on("data", c => {
+    body += c;
+    if (body.length > 4096) { json(res, 413, { success: false, message: "Too large." }); req.destroy(); }
+  });
+  req.on("end", async () => {
+    try {
+      const upstream = await fetch(APP_ORIGIN + pathname, {
+        method: "POST", body, headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(4000),
+      });
+      const text = await upstream.text();
+      res.writeHead(upstream.status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      res.end(text);
+    } catch {
+      json(res, 503, { success: false, message: "The EQ engine is not running." });
+    }
+  });
+}
+
+async function proxyHistory(res) {
+  try {
+    const upstream = await fetch(`${APP_ORIGIN}/api/history`, { signal: AbortSignal.timeout(3000) });
+    json(res, upstream.status, await upstream.json());
+  } catch {
+    json(res, 503, { songs: [] });
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://localhost");
+
+  if (req.method === "POST" && CONTROLS.has(url.pathname)) {
+    proxyControl(req, res, url.pathname);
+    return;
+  }
+
+  if (url.pathname === "/console") {
+    res.writeHead(302, { Location: `${APP_ORIGIN}/console` }).end();
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/history") {
+    proxyHistory(res);
+    return;
+  }
 
   if (req.method === "GET" && url.pathname === "/api/status") {
     proxyStatus(res);

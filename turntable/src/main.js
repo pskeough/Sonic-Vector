@@ -9,10 +9,15 @@
 
 import * as THREE from "three";
 import { Stage, POSES } from "./scene/stage.js";
-import { Deck } from "./scene/deck.js";
+import { Deck, roundedBox } from "./scene/deck.js";
+import { Room } from "./scene/room.js";
 import { Record, RECORD_REST_Y } from "./scene/record.js";
 import { Tonearm, ARM } from "./scene/tonearm.js";
 import { Dust } from "./scene/dust.js";
+import { Mixer } from "./scene/mixer.js";
+import { Crate } from "./scene/crate.js";
+import { MixerControl } from "./mixerControl.js";
+import { Pacer } from "./pacer.js";
 import { MockFeed } from "./mockFeed.js";
 import { LiveFeed, appReachable } from "./liveFeed.js";
 import { Choreographer, State, RPM_33 } from "./choreography.js";
@@ -83,6 +88,18 @@ const tonearm = new Tonearm();
 tonearm.setEnvironment(stage.environment);
 stage.scene.add(tonearm.group);
 
+const room = new Room(stage.renderer, roundedBox);
+stage.scene.add(room.group);
+for (const r of records) r.onArt = tex => room.setArt(tex);
+
+bootText.textContent = "Wiring the mixer…";
+const mixer = new Mixer(stage.renderer);
+stage.scene.add(mixer.group);
+const control = new MixerControl(mixer);
+
+const crate = new Crate(stage.renderer);
+stage.scene.add(crate.group);
+
 const dust = new Dust();
 stage.scene.add(dust.points);
 
@@ -95,6 +112,7 @@ const mockFeed = new MockFeed();
 const liveFeed = new LiveFeed({
   onConnectionChange: (ok, detail) => {
     setSourceBadge(ok ? "live" : "waiting", detail);
+    if (!ok) control.setState(null);
     /* Losing the app mid-session does NOT silently swap to demo data. A record
        that keeps spinning through a backend outage is lying about the state of
        the world; the badge goes amber and the deck idles out on the next poll. */
@@ -110,6 +128,8 @@ function useFeed(feed) {
   activeFeed = feed;
   unsubscribe = feed.subscribe(payload => {
     warmArt(payload.current_track);
+    control.setState(payload.engine || null);
+    if (payload.engine) refreshCrate(payload.current_track.track_id);
     choreo.notify(payload);
   });
   feed.start();
@@ -128,9 +148,9 @@ function useFeed(feed) {
 const choreo = new Choreographer();
 
 /* Directions the discs travel during a swap. The outgoing record leaves toward
-   the back-left, away from the tonearm, and the incoming one arrives from the
+   the left, clear of the tonearm and the sleeve stand, and the incoming one arrives from the
    front-right — so the two never cross the arm and never cross each other. */
-const OUT_DIR = new THREE.Vector3(-0.62, 0, -0.78).normalize();
+const OUT_DIR = new THREE.Vector3(-0.96, 0, -0.28).normalize();
 const IN_DIR = new THREE.Vector3(0.70, 0, 0.71).normalize();
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -255,6 +275,7 @@ choreo.on("needleDown", () => {
 let last = performance.now();
 let frames = 0, fpsAccum = 0, fps = 0;
 let hidden = false;
+const pacer = new Pacer(scale => stage.setScale(scale));
 
 const stats = {
   box: document.getElementById("stats"),
@@ -277,6 +298,8 @@ function frame(now) {
   /* Clamped so that returning from a background tab — where rAF may not have
      fired for minutes — does not integrate one enormous step and fling the
      records across the scene. */
+  if (!window.__capturePaused && !hidden
+    && !pacer.due(now, choreo.state === State.SWAPPING || mixer.moving || crate.moving)) return;
   const dtMs = Math.min(now - last, 100);
   last = now;
   const dt = dtMs / 1000;
@@ -293,6 +316,8 @@ function frame(now) {
      but not in every window state, so this is belt and braces. */
   if (hidden) return;
 
+  mixer.update(dt);
+  crate.update(dt);
   const pose = choreo.update(dtMs);
 
   tonearm.setPose(pose.armRadius, pose.armLift);
@@ -310,6 +335,12 @@ function frame(now) {
   dust.update(dt);
 
   stage.updateCamera(dt, pose.camBlend);
+  /* Nothing that casts a shadow moves while a record just plays (the arm creeps,
+     a disc spins in place), so the shadow map is redrawn a few times a second
+     then, and every frame only when something is on the move. */
+  const shadows = stage.renderer.shadowMap;
+  shadows.autoUpdate = false;
+  if (pose.state === State.SWAPPING || mixer.moving || crate.moving || frames % 8 === 0) shadows.needsUpdate = true;
   stage.render(dt);
 
   /* Readout clock.
@@ -404,18 +435,80 @@ $("btnLive").onclick = async () => {
     useFeed(mockFeed);
   }
 };
-$("btnDemo").onclick = () => useFeed(mockFeed);
+let demoByChoice = false;
+$("btnDemo").onclick = () => { demoByChoice = true; useFeed(mockFeed); };
 
-for (const [id, name] of [["camHero", "hero"], ["camTop", "plan"], ["camMacro", "macro"]]) {
-  $(id).onclick = () => {
-    stage.setPose(name);
-    for (const other of ["camHero", "camTop", "camMacro", "camFree"]) {
-      $(other).classList.toggle("on", other === id);
-    }
-  };
+/* The view often opens before the EQ engine has finished starting. Go live as
+   soon as the engine answers, unless the demo feed was picked on purpose. */
+setInterval(async () => {
+  if (demoByChoice || activeFeed !== mockFeed) return;
+  if (await appReachable() && !demoByChoice && activeFeed === mockFeed) useFeed(liveFeed);
+}, 4000);
+
+const VIEWS = { hero: "camHero", mix: "camMix", crate: "camCrate", desk: "camDesk", macro: "camMacro" };
+let view = "hero";
+
+function go(name) {
+  view = name;
+  control.release();
+  stage.setPose(name);
+  for (const id of [...Object.values(VIEWS), "camFree"]) $(id).classList.toggle("on", id === VIEWS[name]);
+  crate.open = name === "crate";
+  if (!crate.open) crate.settle();
+  document.body.dataset.view = name;
+  paintCard();
+  pacer.wake();
 }
+for (const [name, id] of Object.entries(VIEWS)) $(id).onclick = () => go(name);
+
+/* ── Record crate ────────────────────────────────────────────────────── */
+
+let crateFor = null;
+async function refreshCrate(trackId) {
+  if (trackId === crateFor) return;
+  crateFor = trackId;
+  try {
+    const res = await fetch("/api/history", { cache: "no-store" });
+    if (!res.ok) throw new Error(res.status);
+    crate.setSongs((await res.json()).songs || []);
+    paintCard();
+  } catch { crateFor = null; }        // try again on the next poll
+}
+
+const ago = ts => {
+  const m = Math.max(0, (Date.now() / 1000 - ts) / 60);
+  return m < 2 ? "just now" : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago`
+    : m < 2880 ? "yesterday" : `${Math.round(m / 1440)} days ago`;
+};
+
+let cardKey = null;
+function paintCard() {
+  const song = crate.current, card = $("card");
+  card.hidden = view !== "crate";
+  if (card.hidden) { cardKey = null; return; }
+  const key = song?.key ?? "";
+  if (key === cardKey) return;
+  cardKey = key;
+  $("cardTitle").textContent = song ? song.name : "The crate is empty";
+  $("cardArtist").textContent = song ? song.artist : "Songs land here as you play them.";
+  $("cardMeta").textContent = song
+    ? [song.genres.slice(0, 3).join(", "), `${ago(song.last_played)}`].filter(Boolean).join("  ·  ") : "";
+  $("cardUse").hidden = !song;
+  $("cardUse").textContent = "Use this song's sound";
+}
+
+$("cardUse").onclick = async () => {
+  const song = crate.current;
+  if (!song) return;
+  const ok = await control.send("/api/update_eq", { eq: song.eq, mix: song.mix });
+  $("cardUse").textContent = ok ? "Applied to what's playing" : "Could not apply it";
+  cardKey = null;                      // repaint the label on the next flip
+};
+const flipCrate = by => { crate.flip(by); paintCard(); pacer.wake(); };
 $("camFree").onclick = () => {
+  if (view !== "hero") go("hero");
   stage.setFreeLook(!stage.freeLook.active);
+  $("camHero").classList.toggle("on", !stage.freeLook.active);
   $("camFree").classList.toggle("on", stage.freeLook.active);
 };
 $("camHero").classList.add("on");
@@ -432,33 +525,124 @@ $("barMore").onclick = () => {
 };
 
 /* Drag to orbit, wheel to dolly — only meaningful in FREE. */
-let dragging = false, lastX = 0, lastY = 0;
-stage.canvas.addEventListener("pointerdown", e => {
-  dragging = true; lastX = e.clientX; lastY = e.clientY;
-  stage.canvas.setPointerCapture(e.pointerId);
+let dragging = false, lastX = 0, lastY = 0, flicked = 0;
+const ndc = new THREE.Vector2();
+const canvas = stage.canvas;
+const aim = e => {
+  const r = canvas.getBoundingClientRect();
+  ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2);
+  mixer.aim(ndc, stage.camera);
+  crate.aim(ndc, stage.camera);
+};
+const canOperate = () => view === "mix" || view === "desk";
+
+canvas.addEventListener("pointerdown", e => {
+  if (e.button !== 0) return;
+  dragging = true; lastX = e.clientX; lastY = e.clientY; flicked = 0;
+  canvas.setPointerCapture(e.pointerId);
+  pacer.wake();
+  if (stage.freeLook.active) return;
+  aim(e);
+  const id = canOperate() ? mixer.pick() : null;
+  if (id) control.grab(id, e.clientY);
 });
-stage.canvas.addEventListener("pointermove", e => {
-  if (!dragging || !stage.freeLook.active) return;
-  stage.orbit(e.clientX - lastX, e.clientY - lastY);
-  lastX = e.clientX; lastY = e.clientY;
+canvas.addEventListener("pointermove", e => {
+  if (stage.freeLook.active) {
+    if (!dragging) return;
+    pacer.wake();
+    stage.orbit(e.clientX - lastX, e.clientY - lastY);
+    lastX = e.clientX; lastY = e.clientY;
+    return;
+  }
+  aim(e);
+  if (control.held) { pacer.wake(); control.drag(e.clientY); canvas.style.cursor = "grabbing"; return; }
+  if (dragging) {
+    const dx = e.clientX - lastX, dy = e.clientY - lastY;
+    flicked += Math.abs(dx) + Math.abs(dy);
+    if (view === "crate") flipCrate((dy - dx) / 60);
+    lastX = e.clientX; lastY = e.clientY;
+    return;
+  }
+  canvas.style.cursor = canOperate() && mixer.pick() ? "grab"
+    : (view !== "mix" && mixer.pickBody()) || crate.pickBody() || (view !== "hero" && overDeck()) ? "pointer" : "";
 });
-stage.canvas.addEventListener("pointerup", e => {
+const endDrag = (e, cancelled) => {
+  if (!dragging) return;
   dragging = false;
-  stage.canvas.releasePointerCapture(e.pointerId);
+  pacer.wake();
+  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  if (control.held) { control.release({ cancelled }); return; }
+  if (cancelled || stage.freeLook.active) return;
+  if (view === "crate" && flicked > 6) { crate.settle(); paintCard(); return; }
+  if (flicked > 6) return;
+  /* A plain click: go to whatever was clicked. The first click on the mixer
+     from across the room only leans in, so it can never change the sound. */
+  aim(e);
+  if (view === "crate") {
+    const i = crate.pickSleeve();
+    if (i >= 0) { flipCrate(i - crate.index); return; }
+  }
+  if (mixer.pickBody()) { if (view !== "mix") go("mix"); }
+  else if (crate.pickBody()) { if (view !== "crate") go("crate"); }
+  else if (view !== "hero" && overDeck()) go("hero");
+};
+canvas.addEventListener("pointerup", e => endDrag(e, false));
+canvas.addEventListener("pointercancel", e => endDrag(e, true));
+canvas.addEventListener("dblclick", e => {
+  if (!canOperate()) return;
+  aim(e);
+  const id = mixer.pick();
+  if (id) control.restore(id);
 });
-stage.canvas.addEventListener("wheel", e => {
-  if (!stage.freeLook.active) return;
+
+const deckPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), deckHit = new THREE.Vector3();
+function overDeck() {
+  return mixer.ray.ray.intersectPlane(deckPlane, deckHit) !== null
+    && Math.abs(deckHit.x) < 215 && Math.abs(deckHit.z) < 178;
+}
+
+let wheelRest = null;
+canvas.addEventListener("wheel", e => {
   e.preventDefault();
-  stage.zoom(-e.deltaY);
+  pacer.wake();
+  if (stage.freeLook.active) { stage.zoom(-e.deltaY); return; }
+  if (view === "crate") {
+    /* A mouse notch is one record; a trackpad's small deltas glide. */
+    const notch = Math.abs(e.deltaY) >= 80;
+    flipCrate(notch ? Math.sign(e.deltaY) : e.deltaY / 90);
+    clearTimeout(wheelRest);
+    wheelRest = setTimeout(() => { crate.settle(); paintCard(); }, 140);
+    return;
+  }
+  if (!canOperate()) return;
+  aim(e);
+  const id = mixer.pick();
+  if (id) control.nudge(id, -Math.sign(e.deltaY));
 }, { passive: false });
 
 addEventListener("keydown", e => {
-  if (e.key === "n" || e.key === "ArrowRight") mockFeed.next();
-  if (e.key === "p" || e.key === "ArrowLeft") mockFeed.previous();
-  if (e.key === "1") $("camHero").click();
-  if (e.key === "2") $("camTop").click();
-  if (e.key === "3") $("camMacro").click();
-  if (e.key === "4") $("camFree").click();
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "INPUT") return;
+  pacer.wake();
+  if (e.key === " " && !(e.target.tagName === "BUTTON" && e.target.matches(":focus-visible"))) {
+    e.preventDefault();
+    if (!e.repeat) go(view === "mix" ? "hero" : "mix");
+    return;
+  }
+  if (e.key === "Escape") { go("hero"); return; }
+  if (view === "crate") {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") return flipCrate(1);
+    if (e.key === "ArrowLeft" || e.key === "ArrowUp") return flipCrate(-1);
+  }
+  if (activeFeed === mockFeed) {
+    if (e.key === "n" || e.key === "ArrowRight") mockFeed.next();
+    if (e.key === "p" || e.key === "ArrowLeft") mockFeed.previous();
+  }
+  if (e.key === "1") go("hero");
+  if (e.key === "2") go("mix");
+  if (e.key === "3") go("crate");
+  if (e.key === "4") go("desk");
+  if (e.key === "5") go("macro");
+  if (e.key === "6") $("camFree").click();
   if (e.key === "h") $("barMore").click();
   if (e.key === "r") $("btnLive").click();
 });
@@ -501,6 +685,10 @@ function warmArt(track) {
   artAppliedFor = priming.track_id;
   paintReadout(priming);
 
+  bootText.textContent = "Lighting the room…";
+  const env = await room.light(stage.scene);
+  if (env) { deck.setEnvironment(env, 0.42); tonearm.setEnvironment(env, 0.6); mixer.setEnvironment(env, 0.42); crate.setEnvironment(env); }
+
   bootText.textContent = "Compiling shaders…";
   /* Force the shader compile now rather than on the first visible frame. This
      scene compiles a lot of MeshPhysicalMaterial permutations — anisotropy,
@@ -520,15 +708,23 @@ function warmArt(track) {
 
 /* Handy for poking at the scene from the console while tuning. */
 window.__proto = {
-  stage, deck, records, tonearm, dust, choreo, POSES, ARM, RPM_33,
+  stage, deck, records, tonearm, dust, choreo, POSES, ARM, RPM_33, mixer, crate, control, pacer, go,
   mockFeed, liveFeed, useFeed,
   get feed() { return activeFeed; },
+};
+
+$("btnConsole").onclick = () => { location.href = "/console"; };
+$("btnQuit").onclick = async () => {
+  if (!confirm("Stop Sonic Vector and reset your EQ to flat?")) return;
+  const res = await fetch("/api/quit", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    .catch(() => null);
+  $("btnQuit").textContent = res?.ok ? "STOPPED" : "FAILED";
 };
 
 /* Prototype-only. See captureRig.js — delete this import and call before any
    of this is integrated into the real app. */
 installCaptureRig({
-  stage, choreo, tonearm, deck, records, dust,
+  stage, choreo, tonearm, deck, records, dust, mixer, crate,
   poseRecords,
   onPlatterRef: () => onPlatter,
 });

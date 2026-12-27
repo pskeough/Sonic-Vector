@@ -36,7 +36,7 @@
 
 import * as THREE from "three";
 import { LP } from "./vinylMaps.js";
-import { DECK } from "./deck.js";
+import { DECK, knurled } from "./deck.js";
 import { RECORD_PLAY_SURFACE_Y } from "./record.js";
 
 export const ARM = {
@@ -54,7 +54,7 @@ export const ARM = {
   leadInRadius: LP.bandOuter,
   runOutRadius: LP.deadwaxOuter,
   /* Parked over the rest, outside the record entirely. */
-  restRadius: 170,
+  restRadius: 188,     // clears the 166 mm platter as well
   /* How far the stylus tip hangs below the gimbal's axis. OVERWRITTEN at
      construction by measuring the assembled headshell — see the note in the
      constructor. The value here is only a plausible starting figure so that
@@ -99,10 +99,10 @@ export class Tonearm {
        render produced; biasing the albedo cool lets it read as chrome under an
        amber kicker without desaturating the rig. */
     const chrome = new THREE.MeshPhysicalMaterial({
-      color: 0xd8dce0, roughness: 0.22, metalness: 0.95, envMapIntensity: 0.95,
+      color: 0xdfe3e6, roughness: 0.11, metalness: 1.0, envMapIntensity: 0.95,
     });
     const satin = new THREE.MeshPhysicalMaterial({
-      color: 0x8e9195, roughness: 0.45, metalness: 0.8, envMapIntensity: 0.85,
+      color: 0x7d8084, roughness: 0.34, metalness: 1.0, envMapIntensity: 0.85,
     });
     const black = new THREE.MeshPhysicalMaterial({
       color: 0x17150f, roughness: 0.42, metalness: 0.25, envMapIntensity: 0.7,
@@ -149,9 +149,9 @@ export class Tonearm {
     cwStub.position.x = -22;
     this.lift.add(cwStub);
 
-    const cw = new THREE.Mesh(new THREE.CylinderGeometry(17, 17, 26, 40), black);
+    const cw = new THREE.Mesh(knurled(17, 26, 72, 0.5), black);
     cw.rotation.z = Math.PI / 2;
-    cw.position.x = -44;
+    cw.position.x = -31;
     cw.castShadow = true;
     this.lift.add(cw);
 
@@ -224,7 +224,7 @@ export class Tonearm {
     /* Extrude runs along +Z; stand the plate up so its thickness is vertical. */
     plateGeom.rotateX(-Math.PI / 2);
 
-    const plate = new THREE.Mesh(plateGeom, satin);
+    const plate = new THREE.Mesh(plateGeom, black);
     plate.position.set(0, -2.2, 0);
     plate.castShadow = true;
     shellGroup.add(plate);
@@ -239,7 +239,7 @@ export class Tonearm {
     const liftGeom = new THREE.ExtrudeGeometry(liftShape, {
       depth: 1.1, bevelEnabled: true, bevelSize: 0.22, bevelThickness: 0.2, bevelSegments: 2,
     });
-    const finger = new THREE.Mesh(liftGeom, satin);
+    const finger = new THREE.Mesh(liftGeom, chrome);
     finger.position.set(17.5, -1.4, 4.6);
     finger.rotation.set(-0.35, 0, -0.12);
     shellGroup.add(finger);
@@ -266,7 +266,7 @@ export class Tonearm {
        back and dropping the clearcoat lets it read as a moulded body that
        happens to be the product's accent colour. */
     const cartMat = new THREE.MeshPhysicalMaterial({
-      color: 0xa8543a,
+      color: 0x8f3f28,
       roughness: 0.48,
       metalness: 0.05,
       clearcoat: 0.22,
@@ -293,6 +293,19 @@ export class Tonearm {
       screw.position.set(10.5, -0.6, z);
       shellGroup.add(screw);
     }
+
+    /* Four colour-coded leads from the collar to the cartridge pins. Tiny, and
+       the first thing anyone who owns a deck looks for. */
+    [0xf2efe6, 0xc0392b, 0x2f6fb0, 0x3f8f55].forEach((color, i) => {
+      const z = (i - 1.5) * 1.9;
+      const lead = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(-3.5, -1.6, z * 0.45),
+        new THREE.Vector3(0.5, -5.2 - (i % 2) * 0.9, z * 1.15),
+        new THREE.Vector3(6.6, -7.4 - (i % 2) * 1.8, z),
+      ]);
+      shellGroup.add(new THREE.Mesh(new THREE.TubeGeometry(lead, 14, 0.36, 6),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.5 })));
+    });
 
     /* ── The needle ───────────────────────────────────────────────────
        Cantilever, tip and the contact marker as ONE assembly built along a
@@ -396,6 +409,14 @@ export class Tonearm {
     yoke.rotation.y = Math.PI / 2;
     tower.add(yoke);
 
+    /* Knurled height-adjust ring and an anti-skate dial. */
+    const ring = new THREE.Mesh(knurled(18, 7, 80, 0.45), chrome);
+    ring.position.y = 9;
+    tower.add(ring);
+    const skate = new THREE.Mesh(knurled(8, 6, 40, 0.35), black);
+    skate.position.set(25, 0, 17);
+    tower.add(skate);
+
     this.group.add(tower);
 
     /* ── Arm rest ────────────────────────────────────────────────────── */
@@ -460,7 +481,10 @@ export class Tonearm {
     return target;
   }
 
-  setEnvironment(env) {
-    for (const m of Object.values(this.materials)) m.envMap = env;
+  setEnvironment(env, scale = 1) {
+    for (const m of Object.values(this.materials)) {
+      m.userData.env ??= m.envMapIntensity;
+      m.envMap = env; m.envMapIntensity = m.userData.env * scale; m.needsUpdate = true;
+    }
   }
 }

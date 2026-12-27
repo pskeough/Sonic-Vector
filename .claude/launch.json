@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "sonicvector",
-      "runtimeExecutable": "python",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
       "runtimeArgs": ["web_gui_app.py"],
       "port": 5001,
       "env": {

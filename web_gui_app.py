@@ -9,6 +9,7 @@ Gracefully handles write permissions and provides self-healing centroids fallbac
 import atexit
 import base64
 import math
+import mimetypes
 import os
 import re
 import signal
@@ -21,7 +22,7 @@ import threading
 import yaml
 import requests
 from pathlib import Path
-from flask import Flask, jsonify, request, render_template
+from flask import Flask, jsonify, request, render_template, redirect, send_from_directory
 
 # Make sure the main project folder is in the Python path
 parent_dir = Path(__file__).parent.absolute()
@@ -56,7 +57,9 @@ from src.utils import Config, is_placeholder, set_section_values
 from src.utils.llm_client import LLMClient
 from src.dsp import apo, render
 from src import desktop
+from src.metadata.genre_index import GenreIndex
 from src.nowplaying import SmtcNowPlaying
+from src.history import PlayHistory
 from src.preferences import PreferenceStore
 from spotify_client import SpotifyAPIClient, SpotifyNotConfigured
 from lastfm_client import LastFMClient
@@ -140,6 +143,8 @@ app_state = {
 # Core components initialized globally
 predictor = None
 lastfm = None
+history = None        # songs played, for the turntable's record crate
+genre_index = None    # local Discogs lookup, see src/metadata/genre_index.py
 spotify_client = None
 spotify_oauth = None
 # The active now-playing source. Either the Windows media session reader (no
@@ -829,43 +834,39 @@ REQUIRED JSON FORMAT:
         raise e
 
 
-def _looks_like_spotify_id(track_id: str) -> bool:
-    """Spotify IDs are 22-character base62. SMTC keys are 16 hex characters."""
-    return bool(track_id) and len(track_id) == 22 and track_id.isalnum()
+def fetch_genres(artist_name: str, album_name: str = "") -> list:
+    """Styles and genres for a track, from the local Discogs index.
 
-
-def fetch_artist_genres(track_id: str, track_name: str, artist_name: str) -> list:
-    """Artist genres for a track, whichever source identified it.
-
-    Pure enrichment: genres widen the tag set the centroid matcher sees, and
-    the app is perfectly happy with none. It needs only Spotify's app
-    credentials, never a logged-in user, so it works on the Windows path too.
-
-    The Windows media session has no track IDs, so a track identified that way
-    is looked up by name first. Calling get_track() with a 16-hex local key
-    would just be a guaranteed 400.
+    Pure enrichment: they widen the tag set the centroid matcher sees, and the
+    app is perfectly happy with none. No network and no account.
     """
-    if spotify_client is None or not track_name:
+    if genre_index is None:
         return []
-
     try:
-        if _looks_like_spotify_id(track_id):
-            track_data = spotify_client.get_track(track_id)
-        else:
-            query = f"track:{track_name}"
-            if artist_name:
-                query += f" artist:{artist_name}"
-            items = (spotify_client.search_track(query) or {}) \
-                .get("tracks", {}).get("items", [])
-            if not items:
-                return []
-            track_data = items[0]
-
-        artist_id = track_data["artists"][0]["id"]
-        return spotify_client.get_artist(artist_id).get("genres", []) or []
+        return genre_index.lookup(artist_name, album_name)
     except Exception as e:
-        logger.debug(f"Genre enrichment unavailable for '{track_name}': {e}")
+        logger.warning(f"Genre lookup failed for '{artist_name}': {e}")
         return []
+
+
+def _remember_track(track_id: str, ended: bool = False) -> None:
+    """Note the current track in the play history. Never worth failing over."""
+    if history is None or not track_id:
+        return
+    with state_lock:
+        track = app_state["current_track"].copy()
+        eq, mix = app_state["eq"].copy(), app_state["mix"].copy()
+    if _is_placeholder(track) or track.get("track_id") != track_id:
+        return
+    try:
+        if not ended:
+            history.started(track, eq, mix)
+        # The cover often arrives a poll or two after the title, so it is
+        # collected at both ends of the song.
+        art = smtc_source.get_art(track_id) if smtc_source is not None else (None, "")
+        history.ended(track_id, eq, mix, art)
+    except Exception as e:
+        logger.warning(f"Play history not updated: {e}")
 
 
 def _autosave_previous_track(last_track_id: str) -> None:
@@ -878,6 +879,7 @@ def _autosave_previous_track(last_track_id: str) -> None:
     content paths still saved unconditionally, so merely pausing Spotify
     latched the auto-generated curve onto the song. All four now come here.
     """
+    _remember_track(last_track_id, ended=True)
     if not last_track_id or user_edited_track_id != last_track_id:
         return
 
@@ -1096,7 +1098,7 @@ def monitor_spotify_playback():
                     mixing_reason = "Recalled custom EQ profile & Mastering Overlays from local songs database."
                     
                     # Fetch basic metadata for UI display
-                    genres = fetch_artist_genres(track_id, track_name, artist_name)
+                    genres = fetch_genres(artist_name, album_name)
                     if lastfm:
                         try:
                             tags = lastfm.get_track_tags(artist_name, track_name)
@@ -1104,7 +1106,7 @@ def monitor_spotify_playback():
                             pass
                 else:
                     # No recalled profile: do normal tag similarity matching!
-                    genres = fetch_artist_genres(track_id, track_name, artist_name)
+                    genres = fetch_genres(artist_name, album_name)
 
                     if lastfm:
                         try:
@@ -1181,6 +1183,7 @@ def monitor_spotify_playback():
                     
                 # Write to active APO filters
                 commit_state()
+                _remember_track(track_id)
                 last_track_id = track_id
             else:
                 # Track has not changed, but play/pause state may have changed
@@ -1204,9 +1207,43 @@ def monitor_spotify_playback():
 
 # --- REST API CONTROLLERS ---
 
+# The Windows registry can map .js to text/plain, and a browser then refuses
+# to run an ES module.
+mimetypes.add_type('text/javascript', '.js')
+TURNTABLE_DIR = Path(__file__).parent.absolute() / 'turntable'
+
+
 @app.route('/')
 def home():
+    return send_from_directory(TURNTABLE_DIR, 'index.html')
+
+
+@app.route('/<any(src, vendor, assets):folder>/<path:name>')
+def turntable_file(folder, name):
+    return send_from_directory(TURNTABLE_DIR / folder, name)
+
+
+@app.route('/console')
+def console():
     return render_template('index.html')
+
+
+@app.route('/art')
+def proxied_art():
+    """Cover art from this origin, so the deck can use it as a texture."""
+    url = request.args.get('u', '')
+    if re.fullmatch(r'/api/art/[0-9a-f]{16}', url):
+        return redirect(url)
+    if not url.startswith('https://i.scdn.co/'):
+        return ('', 400)
+    try:
+        upstream = requests.get(url, timeout=6, allow_redirects=False)
+    except requests.RequestException:
+        return ('', 504)
+    if upstream.status_code != 200:
+        return ('', 502)
+    return app.response_class(upstream.content,
+                              mimetype=upstream.headers.get('content-type', 'image/jpeg'))
 
 
 @app.route('/favicon.ico')
@@ -1529,6 +1566,12 @@ def feedback_summary():
     return jsonify(preferences.summary())
 
 
+@app.route('/api/history', methods=['GET'])
+def play_history():
+    """Recently played songs and the mix each one finished on."""
+    return jsonify({"songs": history.recent() if history is not None else []})
+
+
 @app.route('/api/art/<key>', methods=['GET'])
 def get_album_art(key):
     """Serve cover art captured from the Windows media session.
@@ -1538,15 +1581,14 @@ def get_album_art(key):
     bytes when a track starts and this hands them out. Immutable because the
     key is a hash of artist and title: a given key's art never changes.
     """
-    if smtc_source is None:
-        return ("", 404)
-
     # Path traversal is not possible through Flask's <key> converter, but the
     # key is used as a cache lookup, so keep it to the shape we generate.
     if not re.fullmatch(r"[0-9a-f]{16}", key or ""):
         return ("", 400)
 
-    data, content_type = smtc_source.get_art(key)
+    data, content_type = smtc_source.get_art(key) if smtc_source is not None else (None, "")
+    if not data and history is not None:
+        data, content_type = history.art(key)
     if not data:
         return ("", 404)
 
@@ -1934,8 +1976,6 @@ def search_and_mix():
             result = spotify_client.search_track(search_str) or {}
             items = result.get("tracks", {}).get("items", [])
             track_data = items[0] if items else None
-            if track_data is not None:
-                headers = spotify_client._get_auth_headers()
         except Exception as e:
             logger.warning(f"Spotify search (client credentials) failed: {e}")
 
@@ -1948,15 +1988,10 @@ def search_and_mix():
             images = track_data["album"]["images"]
             if images:
                 album_art = images[0]["url"]
-
-            artist_id = track_data["artists"][0]["id"]
-            res_artist = requests.get(
-                f"https://api.spotify.com/v1/artists/{artist_id}",
-                headers=headers, timeout=10)
-            if res_artist.status_code == 200:
-                genres = res_artist.json().get("genres", [])
         except Exception as e:
             logger.warning(f"Could not read Spotify search result: {e}")
+
+    genres = fetch_genres(artist_name, album_name)
 
     # Fallback to Last.fm
     tags = []
@@ -2127,8 +2162,8 @@ def _publish_source(name: str) -> None:
 
 
 def init_services():
-    global predictor, lastfm, spotify_client, spotify_oauth, apo_path, llm_client
-    global main_config, preferences, now_playing, smtc_source
+    global predictor, lastfm, genre_index, spotify_client, spotify_oauth, apo_path, llm_client
+    global main_config, preferences, history, now_playing, smtc_source
 
     config_yaml = "config.yaml"
     
@@ -2150,6 +2185,7 @@ def init_services():
 
     predictor = SemanticEQPredictor(db_path="data/test_library.db")
     lastfm = LastFMClient(config_path=config_yaml)
+    genre_index = GenreIndex()
     
     try:
         spotify_client = SpotifyAPIClient(config_path=config_yaml)
@@ -2178,6 +2214,11 @@ def init_services():
     _select_now_playing_source(config_yaml)
 
     apo_path = load_apo_path_from_config(config_yaml)
+
+    try:
+        history = PlayHistory(PROJECT_ROOT / "data" / "history.db")
+    except Exception as e:
+        logger.error(f"Play history unavailable: {e}")
 
     try:
         preferences = PreferenceStore("data/preferences.db")

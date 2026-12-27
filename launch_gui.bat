@@ -25,7 +25,10 @@ if errorlevel 1 (
 )
 
 :: ------------------------------------------------------------ Virtualenv ---
-if exist "venv\Scripts\activate.bat" (
+if exist ".venv\Scripts\activate.bat" (
+    call ".venv\Scripts\activate.bat"
+    echo   [ OK  ] Virtual environment activated.
+) else if exist "venv\Scripts\activate.bat" (
     call "venv\Scripts\activate.bat"
     echo   [ OK  ] Virtual environment activated.
 ) else if exist "..\venv\Scripts\activate.bat" (

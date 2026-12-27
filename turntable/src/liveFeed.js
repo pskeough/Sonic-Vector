@@ -116,6 +116,7 @@ export class LiveFeed {
     );
 
     return {
+      engine: state,          // everything the mixer shows and sets
       current_track: {
         track_id: trackId,
         track_name: t.track_name || "",

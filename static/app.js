@@ -170,9 +170,10 @@ const searchQuery = document.getElementById("searchQuery");
 // --- CANVAS INITIALIZATION & RESOLUTION FIX ---
 function resizeCanvas() {
     const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = Math.max(1, Math.round(rect.width * dpr));
-    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    // Same measure drawEQCurve() compares against. The bounding rect includes
+    // the border, so the two never agreed and each call re-entered the other.
+    canvas.width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    canvas.height = Math.max(1, Math.round(canvas.clientHeight * dpr));
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawEQCurve();
 }
@@ -1589,49 +1590,9 @@ fetch("/api/feedback/summary")
     .catch(() => {});
 
 
-/* ── Turntable view ───────────────────────────────────────────────────────
-   Opens the 3D deck view in its own window.
-
-   That view is served by a separate small process on port 5177 rather than by
-   Flask, so the button probes it before opening anything: a window that loads
-   nothing is a worse outcome than a button that explains itself.
-
-   `mode: "no-cors"` is deliberate. The probe only needs to know whether the
-   port answers, and an opaque response is enough for that — asking for a
-   readable one would require the view's server to send CORS headers purely so
-   this check could pass.
-
-   This block is appended at the end of the file and touches nothing above it. */
+/* ── Turntable view: the app's main page, served at / ─────────────── */
 const turntableBtn = document.getElementById("turntableBtn");
 
 if (turntableBtn) {
-    const TURNTABLE_URL = "http://localhost:5177";
-
-    turntableBtn.addEventListener("click", async () => {
-        const label = turntableBtn.textContent;
-        turntableBtn.disabled = true;
-        turntableBtn.textContent = "OPENING…";
-
-        try {
-            await fetch(TURNTABLE_URL + "/", { mode: "no-cors", cache: "no-store" });
-            window.open(
-                TURNTABLE_URL,
-                "sonicvector-turntable",
-                "width=1500,height=940,menubar=no,toolbar=no,location=no,status=no",
-            );
-            turntableBtn.textContent = label;
-        } catch {
-            /* Not running. Say what to do rather than failing silently — the
-               launcher starts it, so this only happens when the app was
-               started on its own. */
-            turntableBtn.textContent = "NOT RUNNING";
-            console.warn(
-                "Turntable view is not running. Start it with " +
-                "launch_turntable.bat, or use the combined launcher.",
-            );
-            setTimeout(() => { turntableBtn.textContent = label; }, 2600);
-        } finally {
-            turntableBtn.disabled = false;
-        }
-    });
+    turntableBtn.addEventListener("click", () => { window.location.href = "/"; });
 }

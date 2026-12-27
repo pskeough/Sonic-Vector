@@ -20,6 +20,7 @@
 
 import * as THREE from "three";
 import { LP } from "./vinylMaps.js";
+import { boxUV, contactShadow, woodMaps } from "./surface.js";
 
 export const DECK = {
   width: 430,
@@ -49,81 +50,12 @@ export const DECK = {
   get groupOffsetY() { return -(this.platterTop + this.matThickness); },
 };
 
-/* ── Wood ─────────────────────────────────────────────────────────────────
-   Walnut, generated rather than photographed so the prototype stays offline.
-   The grain is a stack of stretched value noise plus the darker earlywood
-   streaks that make walnut recognisable. */
-function makeWalnutMaps() {
-  const W = 1024, H = 512;
-  const c = document.createElement("canvas");
-  c.width = W; c.height = H;
-  const g = c.getContext("2d");
-
-  g.fillStyle = "#6d4a2e";
-  g.fillRect(0, 0, W, H);
-
-  /* Grain lines: long, low-amplitude sinusoids with drifting phase so they
-     never look like a repeating wave. */
-  for (let i = 0; i < 260; i++) {
-    const y0 = Math.random() * H;
-    const amp = 4 + Math.random() * 26;
-    const freq = 0.004 + Math.random() * 0.010;
-    const phase = Math.random() * Math.PI * 2;
-    const dark = Math.random();
-
-    g.strokeStyle = dark < 0.30
-      ? `rgba(53, 32, 15, ${0.16 + Math.random() * 0.30})`   // --wood-3
-      : `rgba(122, 82, 51, ${0.10 + Math.random() * 0.22})`; // --wood-1
-    g.lineWidth = 0.6 + Math.random() * 3.4;
-
-    g.beginPath();
-    for (let x = 0; x <= W; x += 4) {
-      const y = y0 + Math.sin(x * freq + phase) * amp + Math.sin(x * freq * 3.3) * amp * 0.18;
-      x === 0 ? g.moveTo(x, y) : g.lineTo(x, y);
-    }
-    g.stroke();
-  }
-
-  /* Pores. Walnut is open-grained and the little dark flecks are most of why
-     it reads as walnut rather than as generic brown. */
-  for (let i = 0; i < 5200; i++) {
-    g.fillStyle = `rgba(40, 24, 11, ${0.10 + Math.random() * 0.28})`;
-    const w = 0.6 + Math.random() * 2.6;
-    g.fillRect(Math.random() * W, Math.random() * H, w, w * (0.3 + Math.random() * 0.5));
-  }
-
-  const map = new THREE.CanvasTexture(c);
-  map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = map.wrapT = THREE.RepeatWrapping;
-
-  /* Roughness derived from the same image: the dark earlywood is more
-     absorbent than the pale latewood, so gloss tracks the grain. Deriving it
-     from the albedo instead of authoring it separately is what keeps the
-     highlight sitting *on* the grain rather than floating over it. */
-  const rc = document.createElement("canvas");
-  rc.width = W; rc.height = H;
-  const rg = rc.getContext("2d");
-  rg.drawImage(c, 0, 0);
-  const img = rg.getImageData(0, 0, W, H);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const lum = (d[i] * 0.30 + d[i + 1] * 0.59 + d[i + 2] * 0.11) / 255;
-    const rough = 0.52 - lum * 0.20;                    // darker grain → rougher
-    d[i] = d[i + 1] = d[i + 2] = Math.round(rough * 255);
-  }
-  rg.putImageData(img, 0, 0);
-  const roughnessMap = new THREE.CanvasTexture(rc);
-  roughnessMap.wrapS = roughnessMap.wrapT = THREE.RepeatWrapping;
-
-  return { map, roughnessMap };
-}
-
 /* ── Brushed aluminium ────────────────────────────────────────────────────
    Linear brushing for the top plate, circular brushing for the platter. Both
    are anisotropic; the difference in brush direction is the whole reason the
    platter and the plate read as different pieces of metal despite sharing a
    colour. */
-function makeBrushedMaps({ circular }) {
+export function makeBrushedMaps({ circular }) {
   const S = 1024;
   const c = document.createElement("canvas");
   c.width = c.height = S;
@@ -222,7 +154,7 @@ function makeLegendTexture() {
 
 /* Rounded-box helper. Real objects have no perfectly sharp edges, and the thin
    highlight along a rounded corner is most of what sells solidity. */
-function roundedBox(w, h, d, r, seg = 4) {
+export function roundedBox(w, h, d, r, seg = 4) {
   const shape = new THREE.Shape();
   const x = w / 2, z = d / 2;
   shape.moveTo(-x + r, -z);
@@ -250,31 +182,54 @@ function roundedBox(w, h, d, r, seg = 4) {
   return geom;
 }
 
+/* Machined platter: rolled top and bottom edges around a recessed band, so the
+   rim carries two bright lines instead of one flat wall. */
+function platterGeometry() {
+  const R = DECK.platterRadius, H = DECK.platterHeight;
+  const pts = [[0, 0], [R - 5, 0], [R - 1.4, 0.7], [R - 0.3, 1.9], [R, 3.2], [R - 0.5, 4.0],
+    [R - 1.8, 4.4], [R - 1.8, 22.0], [R - 0.5, 22.4], [R, 23.2], [R - 0.3, 24.6],
+    [R - 1.4, H - 0.4], [R - 3.2, H], [0, H]].map(([x, y]) => new THREE.Vector2(x, y));
+  return new THREE.LatheGeometry(pts, 192);
+}
+
+/* Fine-toothed cylinder standing on y = 0. */
+export function knurled(radius, height, teeth, depth = 0.4) {
+  const g = new THREE.CylinderGeometry(radius, radius, height, teeth * 2, 1);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const r = Math.hypot(p.getX(i), p.getZ(i));
+    if (r < radius * 0.5) continue;
+    const k = Math.round((Math.atan2(p.getX(i), p.getZ(i)) / (Math.PI * 2)) * teeth * 2);
+    if (k % 2) { const f = (r - depth) / r; p.setX(i, p.getX(i) * f); p.setZ(i, p.getZ(i) * f); }
+  }
+  const flat = g.toNonIndexed();
+  flat.computeVertexNormals();
+  flat.translate(0, height / 2, 0);
+  return flat;
+}
+
 export class Deck {
   constructor(renderer) {
     this.group = new THREE.Group();
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
     /* ── Plinth ──────────────────────────────────────────────────────── */
-    const walnut = makeWalnutMaps();
-    walnut.map.anisotropy = maxAniso;
-    walnut.map.repeat.set(2.2, 1.8);
-    walnut.roughnessMap.repeat.copy(walnut.map.repeat);
-
     const plinthMat = new THREE.MeshPhysicalMaterial({
-      map: walnut.map,
-      roughnessMap: walnut.roughnessMap,
-      roughness: 1.0,
+      ...woodMaps("smoked_walnut_veneer", 520, maxAniso),
+      /* The veneer is photographed raw; the tint is the oil finish. */
+      color: 0x8d6a50,
+      roughness: 0.85,
       metalness: 0.0,
       /* Satin lacquer over open-pore walnut. The clearcoat is what gives the
          plinth its soft sheen without turning the wood itself glossy. */
       clearcoat: 0.30,
       clearcoatRoughness: 0.45,
-      envMapIntensity: 0.85,
+      envMapIntensity: 0.4,
     });
+    this.plinthMat = plinthMat;
 
     const plinth = new THREE.Mesh(
-      roundedBox(DECK.width, DECK.plinthHeight, DECK.depth, 7),
+      boxUV(roundedBox(DECK.width, DECK.plinthHeight, DECK.depth, 7)),
       plinthMat,
     );
     plinth.castShadow = true;
@@ -299,7 +254,7 @@ export class Deck {
        on a plain PlaneGeometry — regular UVs, one consistent tangent frame —
        removes the artefact instead of hiding it. The extruded body underneath
        keeps the rounded edge on the silhouette and is shaded plainly. */
-    const plateBodyMat = new THREE.MeshPhysicalMaterial({
+    const plateBodyMat = this.plateBodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xdedacb,
       roughnessMap: brushedFlat.roughnessMap,
       roughness: 0.56,
@@ -338,6 +293,12 @@ export class Deck {
     face.receiveShadow = true;
     this.group.add(face);
 
+    /* Occlusion where the platter overhangs the plate. */
+    const platterShadow = contactShadow(DECK.platterRadius * 2, DECK.platterRadius * 2,
+      { spread: 26, opacity: 0.6, round: true });
+    platterShadow.position.y = face.position.y + 0.1;
+    this.group.add(platterShadow);
+
     /* ── Platter ─────────────────────────────────────────────────────── */
     const brushedRound = makeBrushedMaps({ circular: true });
     brushedRound.roughnessMap.anisotropy = maxAniso;
@@ -361,42 +322,34 @@ export class Deck {
     this.platter.position.y = DECK.plinthHeight + DECK.plateInset;
 
     const platterBody = new THREE.Mesh(
-      new THREE.CylinderGeometry(DECK.platterRadius, DECK.platterRadius - 3, DECK.platterHeight, 192, 1, false),
+      platterGeometry(),
       this.platterMat,
     );
-    platterBody.position.y = DECK.platterHeight / 2;
     platterBody.castShadow = true;
     platterBody.receiveShadow = true;
     this.platter.add(platterBody);
 
-    /* Strobe dimples.
-
-       On a real deck these are machined pits in the platter edge, lit by a
-       mains-frequency neon so they appear to stand still at the correct speed.
-       They were emissive amber here, pulsing with the platter rate — which
-       turned the platter rim into a ring of blinking lights that pulled the
-       eye straight off the record. They are now what they are on the deck
-       itself: shallow machined marks that catch the light as they pass and do
-       nothing else. */
+    /* Strobe dots: four rows of polished pips around the rim, the pattern that
+       says "direct drive" from across a room. Not emissive. They used to glow,
+       and a ring of blinking lights pulled the eye off the record. */
     this.strobeMat = new THREE.MeshStandardMaterial({
-      color: 0x9a9384,
-      roughness: 0.34,
-      metalness: 0.55,
+      color: 0xf2efe6, roughness: 0.16, metalness: 0.9,
     });
-
-    const STROBE_COUNT = 92;
-    const dot = new THREE.BoxGeometry(1.5, 0.6, 3.6);
-    const strobes = new THREE.InstancedMesh(dot, this.strobeMat, STROBE_COUNT);
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const s = new THREE.Vector3(1, 1, 1);
-    for (let i = 0; i < STROBE_COUNT; i++) {
-      const a = (i / STROBE_COUNT) * Math.PI * 2;
-      const r = DECK.platterRadius - 4.5;
-      q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -a);
-      m.compose(new THREE.Vector3(Math.cos(a) * r, DECK.platterHeight - 0.2, Math.sin(a) * r), q, s);
-      strobes.setMatrixAt(i, m);
-    }
+    const PER_ROW = 168, ROWS = [6.6, 11.0, 15.4, 19.8];
+    const pip = new THREE.SphereGeometry(1, 8, 6);
+    const strobes = new THREE.InstancedMesh(pip, this.strobeMat, PER_ROW * ROWS.length);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+    const s = new THREE.Vector3(1.55, 1.45, 0.6);
+    const upAxis = new THREE.Vector3(0, 1, 0);
+    ROWS.forEach((y, row) => {
+      for (let i = 0; i < PER_ROW; i++) {
+        const a = ((i + (row % 2) * 0.5) / PER_ROW) * Math.PI * 2;
+        const r = DECK.platterRadius - 1.6;
+        q.setFromAxisAngle(upAxis, a);
+        m.compose(new THREE.Vector3(Math.sin(a) * r, y, Math.cos(a) * r), q, s);
+        strobes.setMatrixAt(row * PER_ROW + i, m);
+      }
+    });
     strobes.instanceMatrix.needsUpdate = true;
     this.platter.add(strobes);
 
@@ -438,8 +391,8 @@ export class Deck {
     this.chrome = chrome;
 
     /* Chamfered spindle tip, so a record can be lowered onto it convincingly. */
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(DECK.spindleRadius, 2.6, 48), chrome);
-    tip.position.y = spindle.position.y + 8 + 1.3;
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(DECK.spindleRadius, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), chrome);
+    tip.position.y = spindle.position.y + 8;
     this.group.add(tip);
 
     /* ── Pilot lamp ──────────────────────────────────────────────────── */
@@ -450,7 +403,7 @@ export class Deck {
       roughness: 0.28,
     });
     const pilot = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 4.2, 1.6, 32), this.pilotMat);
-    pilot.position.set(-DECK.width / 2 + 42, DECK.plinthHeight + DECK.plateInset + 0.4, DECK.depth / 2 - 40);
+    pilot.position.set(-DECK.width / 2 + 42, DECK.plinthHeight + DECK.plateInset + 0.4, DECK.depth / 2 - 62);
     this.group.add(pilot);
 
     /* A real point light under the lamp, so it actually spills onto the plate
@@ -458,6 +411,29 @@ export class Deck {
     this.pilotLight = new THREE.PointLight(0xf3b152, 0, 90, 2);
     this.pilotLight.position.copy(pilot.position).setY(pilot.position.y + 6);
     this.group.add(this.pilotLight);
+
+    /* ── Speed knob and 45 adapter ───────────────────────────────────── */
+    const plateTop = DECK.plinthHeight + DECK.plateInset;
+    const knob = new THREE.Group();
+    knob.position.set(182, plateTop, 104);
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(12.4, 12.8, 1.6, 64), chrome);
+    skirt.position.y = 0.8;
+    const grip = new THREE.Mesh(knurled(10.6, 11, 60, 0.35), this.strobeMat);
+    grip.position.y = 1.4;
+    grip.castShadow = true;
+    const mark = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.5, 6),
+      new THREE.MeshStandardMaterial({ color: 0xd97757, roughness: 0.5 }));
+    mark.position.set(0, 12.5, 6.2);
+    knob.add(skirt, grip, mark);
+    knob.rotation.y = -0.55;
+    this.group.add(knob);
+
+    const puck = new THREE.Mesh(new THREE.LatheGeometry(
+      [[3.7, 0], [18.6, 0], [19, 0.6], [19, 5], [18.2, 6], [12, 7.4], [5, 8.2], [3.7, 7.6], [3.7, 0]]
+        .map(([x, y]) => new THREE.Vector2(x, y)), 72), chrome);
+    puck.position.set(-180, plateTop + 0.1, -140);
+    puck.castShadow = true;
+    this.group.add(puck);
 
     /* ── Feet ────────────────────────────────────────────────────────── */
     const footMat = new THREE.MeshPhysicalMaterial({
@@ -491,7 +467,12 @@ export class Deck {
     this.pilotLight.intensity = pilotLevel * 320;
   }
 
-  setEnvironment(env) {
-    for (const m of [this.platterMat, this.chrome]) m.envMap = env;
+  /* `scale` matches a photographed map's exposure to the synthetic studio's. */
+  setEnvironment(env, scale = 1) {
+    for (const m of [this.platterMat, this.chrome, this.strobeMat, this.plateMat,
+      this.plateBodyMat, this.plinthMat]) {
+      m.userData.env ??= m.envMapIntensity;
+      m.envMap = env; m.envMapIntensity = m.userData.env * scale; m.needsUpdate = true;
+    }
   }
 }

@@ -350,6 +350,7 @@ export class Record {
     this.labelMaterial.needsUpdate = true;
     if (old) old.dispose();
     this.labelTexture = tex;
+    if (this.onArt) this.onArt(tex);
   }
 
   update(dt) {

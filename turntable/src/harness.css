@@ -96,6 +96,7 @@ html, body {
     line-height: 1.12;
     color: var(--fascia-hi);
     text-wrap: balance;
+
 }
 
 .np-artist {
@@ -118,6 +119,52 @@ html, body {
 }
 
 .np-time { color: var(--amber); opacity: 0.85; }
+
+/* The song title sits over the crate and the mixer screen, so it steps back
+   while either is in use. */
+.np-title, .np-meta, .np-src { transition: opacity 300ms ease; }
+.np { text-shadow: 0 1px 14px rgba(12, 10, 6, 0.9), 0 0 4px rgba(12, 10, 6, 0.8); }
+body[data-view="crate"] .np, body[data-view="desk"] .np, body[data-view="mix"] .np { opacity: 0 !important; }
+.stats[hidden] { display: none; }
+.tab { white-space: nowrap; }
+
+/* ── Record card (crate view) ────────────────────────────────────────── */
+
+.card {
+    position: fixed;
+    left: 50%;
+    bottom: 58px;
+    transform: translateX(-50%);
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    width: min(620px, calc(100vw - 40px));
+    padding: 16px 20px;
+    border-radius: 10px;
+    background: rgba(23, 21, 15, 0.92);
+    border: 1px solid rgba(122, 82, 51, 0.5);
+}
+.card[hidden] { display: none; }
+.card-text { flex: 1; min-width: 0; }
+.card-title, .card-artist, .card-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-title { font-family: var(--serif); font-size: 21px; color: var(--fascia-hi); }
+.card-artist { font-size: 14px; color: var(--clay); margin-top: 3px; }
+.card-meta { font-size: 12px; color: #aaa593; margin-top: 6px; }
+.card-use {
+    flex: none;
+    font: 600 13px var(--grot);
+    color: #2a1c06;
+    background: var(--amber-led);
+    border: 0;
+    border-radius: 7px;
+    padding: 11px 16px;
+    cursor: pointer;
+}
+.card-use:hover { background: #ffc56e; }
+.card-use[hidden] { display: none; }
+
+#stage { touch-action: none; }
 
 /* ── State lamp ──────────────────────────────────────────────────────── */
 

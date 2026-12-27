@@ -4,13 +4,32 @@ Wraps both Google Gemini API (via google-genai) and local OpenAI-compatible APIs
 (like llama.cpp, Ollama, Llamafile) behind a unified, drop-in compatible interface.
 """
 
+from __future__ import annotations
+
 import json
 import logging
+from typing import TYPE_CHECKING
+
 import requests
-from google import genai
-from google.genai.types import GenerateContentConfig
+
+if TYPE_CHECKING:
+    from google.genai.types import GenerateContentConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _gemini_client(api_key):
+    """Import google-genai only when Gemini is actually used.
+
+    The AI engine is optional. Importing it at module level meant one missing
+    transitive package (cryptography) stopped the whole app from starting.
+    """
+    try:
+        from google import genai
+        return genai.Client(api_key=api_key)
+    except Exception as e:
+        logger.warning("Gemini client unavailable: %s", e)
+        return None
 
 
 class LLMResponse:
@@ -38,7 +57,7 @@ class LLMClient:
             api_key = config.gemini_api_key
             if not api_key:
                 logger.warning("Gemini API key is not configured in config.yaml!")
-            self.gemini_client = genai.Client(api_key=api_key)
+            self.gemini_client = _gemini_client(api_key)
             logger.info("LLMClient initialized in Google Gemini mode.")
         else:
             self.local_url = config.local_api_url
@@ -106,7 +125,7 @@ class LLMClient:
                 response = self.gemini_client.models.generate_content(
                     model=model,
                     contents=contents,
-                    config=GenerateContentConfig(**config_args)
+                    config=config_args
                 )
                 return LLMResponse(response.text)
             except Exception as e:
@@ -162,7 +181,7 @@ class LLMClient:
                     logger.warning("Local LLM down/unreachable. Activating automatic self-healing fallback to Gemini API...")
                     try:
                         if not self.gemini_client:
-                            self.gemini_client = genai.Client(api_key=api_key)
+                            self.gemini_client = _gemini_client(api_key)
                         
                         config_args = {
                             "temperature": temperature
@@ -181,7 +200,7 @@ class LLMClient:
                         response = self.gemini_client.models.generate_content(
                             model=fallback_model,
                             contents=contents,
-                            config=GenerateContentConfig(**config_args)
+                            config=config_args
                         )
                         logger.info("✓ Dynamic self-healing Gemini fallback successful!")
                         return LLMResponse(response.text)

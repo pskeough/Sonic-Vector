@@ -32,7 +32,7 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
-import { Ease, lerp } from "../easing.js";
+import { Ease, lerp, spring } from "../easing.js";
 
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const UP_A = new THREE.Vector3();
@@ -41,7 +41,7 @@ const UP_A = new THREE.Vector3();
    Scene units are millimetres, so these read as real camera placements: the
    hero shot is a 30 mm-equivalent lens about 700 mm from the deck. */
 export const POSES = {
-  hero:  { pos: new THREE.Vector3(335, 292, 508), target: new THREE.Vector3(0, 6, 34), fov: 30 },
+  hero:  { pos: new THREE.Vector3(420, 306, 682), target: new THREE.Vector3(10, 26, 0), fov: 30, minAspect: 1.6 },
   /* Straight down, echoing the console's own top-down layout. Switching
      between this and hero is the visual bridge between the two views.
 
@@ -51,8 +51,15 @@ export const POSES = {
      decided by floating-point noise — and the idle drift was enough to swing
      it, tilting the whole deck in frame by several degrees. Pointing up along
      −Z removes the ambiguity and fixes the deck square to the frame. */
-  plan:  { pos: new THREE.Vector3(0, 880, 120), target: new THREE.Vector3(0, 0, 6), fov: 27,
-           up: new THREE.Vector3(0, 0, -1) },
+  desk:  { pos: new THREE.Vector3(-62, 1360, 170), target: new THREE.Vector3(-62, 0, 26), fov: 32,
+           up: new THREE.Vector3(0, 0, -1), hands: true, minAspect: 1.75 },
+  /* Leaning over the mixer, with the record still turning at the left edge.
+     `hands` marks views the user works in: the record swap never takes the
+     camera away from them, and the idle drift nearly stops. */
+  mix:   { pos: new THREE.Vector3(398, 372, 418), target: new THREE.Vector3(384, -36, -4), fov: 34,
+           hands: true, minAspect: 1.5 },
+  crate: { pos: new THREE.Vector3(-458, 560, 760), target: new THREE.Vector3(-506, 52, 88), fov: 34,
+           hands: true, minAspect: 1.4 },
   /* On the stylus at the lead-in groove, which sits near (125, 75). */
   macro: { pos: new THREE.Vector3(258, 96, 232), target: new THREE.Vector3(116, -4, 66), fov: 24 },
   /* Low and wide, for the record swap: a disc leaving a spindle is far more
@@ -217,7 +224,7 @@ const FinishShader = {
   uniforms: {
     tDiffuse:   { value: null },
     uTime:      { value: 0 },
-    uGrain:     { value: 0.045 },
+    uGrain:     { value: 0.028 },
     uVignette:  { value: 0.62 },
     uAberration:{ value: 0.0016 },
   },
@@ -315,7 +322,6 @@ export class Stage {
 
     this.buildLights();
     this.buildComposer();
-    this.buildBackdrop();
 
     /* Camera rig state. `base` and `blend` let the choreography cross-fade
        between two named poses without the harness and the animation fighting
@@ -326,6 +332,9 @@ export class Stage {
     this.freeLook = { active: false, yaw: 0, pitch: 0, dolly: 0 };
     this.drift = 0;
     this.currentTarget = POSES.hero.target.clone();
+    const h = POSES.hero;
+    this.rig = [...h.pos, ...h.target, h.fov, 0, 1, 0].map(x => ({ x, v: 0 }));
+    this.calm = 0;
 
     addEventListener("resize", () => this.resize());
   }
@@ -338,13 +347,15 @@ export class Stage {
    directional source's specular is a broad soft lobe with no edges — which
    is the whole reason it can do this job and a rectangle could not. */
     this.key = new THREE.DirectionalLight(0xfff1dc, 3.0);
-    this.key.position.set(-520, 780, 430);
+    this.key.position.set(-560, 780, 430);
+    this.key.target.position.set(-40, 0, 0);
     this.key.castShadow = true;
-    this.key.shadow.mapSize.set(2048, 2048);
+    this.key.shadow.mapSize.set(3072, 3072);
     /* Tight ortho frustum around the deck. A default frustum over a
        430 mm object wastes almost all of the shadow map's resolution and is
        the usual reason web shadows look chunky. */
-    const s = 340;
+    /* Fixed over the whole desk: crate, deck, sleeve and mixer. */
+    const s = 690;
     this.key.shadow.camera.left = -s;
     this.key.shadow.camera.right = s;
     this.key.shadow.camera.top = s;
@@ -353,7 +364,7 @@ export class Stage {
     this.key.shadow.camera.far = 1800;
     this.key.shadow.bias = -0.0006;
     this.key.shadow.normalBias = 1.2;      // mm — scene scale, not the usual 0.02
-    this.key.shadow.radius = 2.2;
+    this.key.shadow.radius = 3.6;
     this.scene.add(this.key);
     this.scene.add(this.key.target);
 
@@ -400,22 +411,6 @@ export class Stage {
        becomes a gradient that falls off smoothly instead of stopping. */
   }
 
-  /* A large, softly-lit ground plane so the deck casts onto something and the
-     frame has a floor rather than fading into void. */
-  buildBackdrop() {
-    const mat = new THREE.MeshPhysicalMaterial({
-      color: 0x1a1712,
-      roughness: 0.82,
-      metalness: 0.0,
-      envMapIntensity: 0.5,
-    });
-    const floor = new THREE.Mesh(new THREE.CircleGeometry(2200, 96), mat);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -110;
-    floor.receiveShadow = true;
-    this.scene.add(floor);
-  }
-
   buildComposer() {
     const size = new THREE.Vector2();
     this.renderer.getSize(size);
@@ -442,8 +437,8 @@ export class Stage {
        is updated per-frame to track whatever the camera is looking at. */
     this.bokeh = new BokehPass(this.scene, this.camera, {
       focus: 640,
-      aperture: 0.000018,
-      maxblur: 0.006,
+      aperture: 0.000026,
+      maxblur: 0.008,
     });
     this.composer.addPass(this.bokeh);
 
@@ -453,7 +448,7 @@ export class Stage {
        1.0 in linear, so it bloomed as hard as the LEDs and haloed the whole
        deck. Only the LEDs, the strobe dots and the hottest chrome specular
        should get through. */
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.15, 0.5, 2.4);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.07, 0.5, 2.6);
     this.composer.addPass(this.bloom);
 
     /* Tone mapping + colour space conversion. Everything above this point is
@@ -473,7 +468,7 @@ export class Stage {
     this.finish.enabled = on;
   }
 
-  setGrain(on)  { this.finish.uniforms.uGrain.value = on ? 0.045 : 0.0; }
+  setGrain(on)  { this.finish.uniforms.uGrain.value = on ? 0.028 : 0.0; }
 
   /* ── Camera ───────────────────────────────────────────────────────────
      The choreography owns `blend`; the harness owns which two poses are being
@@ -503,22 +498,32 @@ export class Stage {
 
     const a = POSES[this.poseA];
     const b = POSES[this.poseB];
-    const k = Ease.easeInOutCubic(THREE.MathUtils.clamp(blend, 0, 1));
+    const k = a.hands ? this.fadeSwap(0, dt) : this.fadeSwap(Ease.easeInOutCubic(THREE.MathUtils.clamp(blend, 0, 1)), dt);
 
-    const pos = a.pos.clone().lerp(b.pos, k);
-    const target = a.target.clone().lerp(b.target, k);
-    const fov = lerp(a.fov, b.fov, k);
+    /* Everything about the view rides one spring, so changing your mind halfway
+       through a move bends the path instead of restarting it. */
+    const up = a.up || WORLD_UP, R = this.rig;
+    [...a.pos, ...a.target, a.fov, ...up].forEach((goal, i) => spring(R[i], goal, 4.6, dt));
+    const pos = new THREE.Vector3(R[0].x, R[1].x, R[2].x).lerp(b.pos, k);
+    const target = new THREE.Vector3(R[3].x, R[4].x, R[5].x).lerp(b.target, k);
+    let fov = lerp(R[6].x, b.fov, k);
+    /* Narrow window: widen the lens until the whole desk still fits. */
+    if (a.minAspect && this.camera.aspect < a.minAspect) {
+      const t = Math.tan(THREE.MathUtils.degToRad(fov / 2)) * a.minAspect / this.camera.aspect;
+      fov = THREE.MathUtils.radToDeg(Math.atan(t)) * 2;
+    }
 
     /* Idle drift. The anisotropic sheen on the record is rotationally
        symmetric, so spinning the disc does NOT move the highlight — real vinyl
        behaves the same way. Without a slowly moving camera the sheen is frozen
        and the whole frame looks like a still. This is a small motion doing a
        disproportionate amount of work. */
-    const bob = Math.sin(this.drift * 0.21) * 7.5;
-    const sway = Math.cos(this.drift * 0.147) * 11.0;
+    this.calm += ((a.hands ? 0.12 : 1) - this.calm) * (1 - Math.exp(-2 * dt));
+    const bob = Math.sin(this.drift * 0.21) * 7.5 * this.calm;
+    const sway = Math.cos(this.drift * 0.147) * 11.0 * this.calm;
     pos.x += sway;
     pos.y += bob;
-    pos.z += Math.sin(this.drift * 0.11) * 6.0;
+    pos.z += Math.sin(this.drift * 0.11) * 6.0 * this.calm;
 
     if (this.freeLook.active) {
       const radius = pos.length() * (1 - this.freeLook.dolly);
@@ -534,10 +539,10 @@ export class Stage {
     }
 
     this.camera.position.copy(pos);
-    this.currentTarget.lerp(target, 1 - Math.exp(-6 * dt));
+    this.currentTarget.copy(target);
     /* Interpolate the up vector too, so a blend into or out of the near-vertical
        plan pose does not snap the camera's roll partway through. */
-    UP_A.copy(a.up || WORLD_UP);
+    UP_A.set(R[7].x, R[8].x, R[9].x);
     this.camera.up.copy(UP_A).lerp(b.up || WORLD_UP, k).normalize();
     this.camera.lookAt(this.currentTarget);
     if (Math.abs(this.camera.fov - fov) > 0.01) {
@@ -551,8 +556,23 @@ export class Stage {
       this.bokeh.uniforms.focus.value = this.camera.position.distanceTo(this.currentTarget);
     }
 
-    this.key.target.position.copy(this.currentTarget);
     this.top.target.position.set(0, 0, 0);
+  }
+
+  /* The swap's camera move, minus any step when a hands-on view is entered or
+     left while a record is changing. */
+  fadeSwap(k, dt) {
+    this.swapK ??= 0;
+    const most = dt * 2.4;
+    this.swapK += THREE.MathUtils.clamp(k - this.swapK, -most, most);
+    return this.swapK;
+  }
+
+  /* Resolution scale for a busy GPU. 1 is full quality. */
+  setScale(scale) {
+    if (scale === this.scale) return;
+    this.scale = scale;
+    this.resize();
   }
 
   render(dt) {
@@ -565,7 +585,7 @@ export class Stage {
     const w = window.innerWidth, h = window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * (this.scale || 1));
     this.renderer.setSize(w, h);
     this.composer.setPixelRatio(this.renderer.getPixelRatio());
     this.composer.setSize(w, h);

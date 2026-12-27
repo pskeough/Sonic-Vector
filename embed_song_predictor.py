@@ -29,6 +29,38 @@ logger = logging.getLogger(__name__)
 DEFECT_PROFILES = {"muddy"}
 
 
+# Tokens that carry no sonic meaning on their own. They only exist inside
+# multi-word vocabulary entries ("drum and bass", "k-pop"), and matching on them
+# alone would make every tag hit every profile.
+# "hard" is stoplisted for a different reason: it only appears as an intensifier
+# inside "hard rock", and on its own it pulled unrelated tags ("hard bop") into
+# the presence profile.
+TOKEN_STOPLIST = {"and", "the", "of", "with", "hard"}
+
+
+def _normalize_term(text: str) -> str:
+    """Fold a tag or vocabulary entry to one canonical form.
+
+    Last.fm has no controlled vocabulary, so the same genre arrives as
+    "hip-hop", "hip hop" and "Hip Hop" on different tracks. Separators become
+    spaces so all three collapse to one key; "&" survives because "r&b" is a
+    term, not two.
+    """
+    lowered = text.strip().lower()
+    kept = [c if (c.isalnum() or c == "&") else " " for c in lowered]
+    return " ".join("".join(kept).split())
+
+
+def _terms(text: str) -> tuple:
+    """Return (canonical phrase, meaningful tokens) for one tag or vocab entry."""
+    phrase = _normalize_term(text)
+    tokens = {
+        t for t in phrase.split()
+        if len(t) >= 3 and t not in TOKEN_STOPLIST
+    }
+    return phrase, tokens
+
+
 class SemanticEQPredictor:
     """Manages the semantic text similarity model and EQ synthesis."""
 
@@ -42,7 +74,8 @@ class SemanticEQPredictor:
             "warm": {
                 "warm", "warmth", "cozy", "soft", "mellow", "smooth", "acoustic", 
                 "slow", "intimate", "analog", "vintage", "ballad", "folk",
-                "indie", "acoustic", "singer-songwriter", "lo-fi", "jazz", "blues"
+                "indie", "acoustic", "singer-songwriter", "lo-fi", "jazz", "blues",
+                "soul", "motown"
             },
             "bright": {
                 "bright", "brightness", "crisp", "clear", "treble", "highs", "sharp", 
@@ -65,9 +98,23 @@ class SemanticEQPredictor:
             "punchy": { # Transient impact and groove
                 "punchy", "punch", "dynamic", "groove", "funk", "kick", "drums", 
                 "snare", "beat", "electronic", "house", "dance", "club", "heavy bass",
-                "hip-hop", "rap", "r&b", "drum and bass", "dubstep", "trap"
+                "hip-hop", "rap", "r&b", "rnb", "drum and bass", "dubstep", "trap",
+                "bass", "breakbeat", "garage", "afrobeat"
             }
         }
+
+        # Precomputed match index: canonical phrases and their tokens, per
+        # profile. Built once so the per-track hot path is two set
+        # intersections instead of re-normalizing the whole dictionary.
+        self._match_index = {}
+        for profile, vocab in self.sonic_dictionary.items():
+            phrases, tokens = set(), set()
+            for entry in vocab:
+                phrase, entry_tokens = _terms(entry)
+                if phrase:
+                    phrases.add(phrase)
+                tokens |= entry_tokens
+            self._match_index[profile] = {"phrases": phrases, "tokens": tokens}
 
     def _load_centroids(self) -> None:
         """Load precomputed centroids from SQLite."""
@@ -96,27 +143,39 @@ class SemanticEQPredictor:
         Returns:
             Dict of profile -> weight mapping (summing to 1.0)
         """
-        # Convert tags to a flat lowercase set
-        song_words = {t.strip().lower() for t in tags}
-        
+        # Tags are matched at two levels: the whole tag, and the words inside
+        # it. Whole-tag-only matching left most of the library on a flat curve,
+        # because real Last.fm tags are phrases ("ambient techno", "neo soul",
+        # "jazz fusion") while the vocabulary is mostly single words. Nothing
+        # intersected, every weight came out 0.0, and the front end correctly
+        # reported a mix of all zeros.
+        song_phrases, song_tokens = set(), set()
+        for tag in tags:
+            phrase, tokens = _terms(tag)
+            if phrase:
+                song_phrases.add(phrase)
+            song_tokens |= tokens
+
         raw_scores = {}
         total_score = 0.0
-        
+
         # Calculate matching overlap score for each semantic profile
-        for profile, vocab in self.sonic_dictionary.items():
+        for profile, index in self._match_index.items():
             if profile not in self.centroids:
                 continue
-                
-            # Intersection size (bag of words match)
-            match_count = len(song_words.intersection(vocab))
-            
-            # Add small base weights for general keyword matches
-            score = float(match_count)
-            
+
+            # An exact phrase match ("drum and bass") is stronger evidence than
+            # one shared word ("bass"), so it is worth more but does not shut
+            # the token signal out.
+            phrase_hits = len(song_phrases & index["phrases"])
+            token_hits = len(song_tokens & index["tokens"])
+
+            score = 2.0 * phrase_hits + float(token_hits)
+
             # Direct match bonus (if the tag is the profile word itself, e.g. "warm")
-            if profile in song_words:
+            if profile in song_phrases or profile in song_tokens:
                 score += 3.0
-                
+    
             # Inject semantic divergence if requested
             if divergence > 0.0 and score > 0.0:
                 import random

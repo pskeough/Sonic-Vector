@@ -112,9 +112,9 @@ function naturalTimeline() {
     /* Outgoing record: rises off the spindle, tilts, then slides away to the
        back-left and out of frame. */
     outLift: [
+      /* High enough to clear the record crate on the left. */
       { t: 980, v: 0 },
-      { t: 1780, v: 34, ease: Ease.easeOutCubic },
-      { t: 2420, v: 92, ease: Ease.easeInCubic },
+      { t: 2300, v: 285, ease: Ease.easeInOutCubic },
     ],
     outTilt: [
       { t: 980, v: 0 },
@@ -195,8 +195,7 @@ function skipTimeline() {
     ],
     outLift: [
       { t: 360, v: 0 },
-      { t: 760, v: 40, ease: Ease.easeOutCubic },
-      { t: 1180, v: 96, ease: Ease.easeInCubic },
+      { t: 1100, v: 285, ease: Ease.easeInOutCubic },
     ],
     outTilt: [
       { t: 360, v: 0 },
